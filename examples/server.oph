@@ -1,0 +1,16 @@
+// Run: ophir examples/server.oph   then:  curl http://127.0.0.1:3000/hello?name=you
+import http from "http"
+
+const server = http.createServer(async (req) => {
+  if (req.path == "/slow") {
+    await sleep(1000)          // other requests are still served
+    return "done waiting"
+  }
+  if (req.path == "/hello") {
+    return { status: 200, body: { message: `hello ${req.query.name ?? "world"}` } }
+  }
+  return { status: 404, body: "not found" }
+})
+
+const port = server.listen(3000)
+console.log(`listening on http://127.0.0.1:${port}`)

@@ -1,0 +1,114 @@
+import { equal, deepEqual, ok, throws } from "assert"
+import http from "http"
+import { execFileAsync } from "child_process"
+
+// ordering matches JavaScript
+const order = []
+async function step(name) {
+  order.push(`${name}1`)
+  await null
+  order.push(`${name}2`)
+  return name
+}
+const a = step("a")
+const b = step("b")
+order.push("sync")
+deepEqual(await Promise.all([a, b]), ["a", "b"])
+deepEqual(order, ["a1", "b1", "sync", "a2", "b2"])
+
+// every function form
+const arrow = async x => x + 1
+const paren = async (x, y) => { await sleep(1); return x + y }
+const obj = { base: 10, async add(n) { await sleep(1); return this.base + n } }
+class Repo {
+  items = [1, 2]
+  async first() { await sleep(1); return this.items[0] }
+  static async make() { return new Repo() }
+}
+class Sub extends Repo {
+  async first() { return (await super.first()) + 100 }
+}
+equal(await arrow(1), 2)
+equal(await paren(1, 2), 3)
+equal(await obj.add(5), 15)
+equal(await (await Repo.make()).first(), 1)
+equal(await new Sub().first(), 101)
+equal(await (async function () { return 7 })(), 7)
+equal((await sleep(1, "v")) + (await 1 ?? 0).toString(), "v1")
+
+// interleaved failures stay with their own function
+class Boom extends Error {}
+const log = []
+async function guarded(name, ms) {
+  try {
+    await sleep(ms)
+    throw new Boom(name)
+  } catch (e) {
+    await sleep(20 - ms)
+    log.push(`caught ${e.message}`)
+    try { throw new Error("inner") } catch (x) { await sleep(ms) }
+    return e.message
+  } finally {
+    await sleep(ms)
+    log.push(`finally ${name}`)
+  }
+}
+deepEqual(await Promise.all([guarded("p", 2), guarded("q", 8)]), ["p", "q"])
+equal(log.length, 4)
+
+async function fail() { await sleep(1); throw new Boom("no") }
+let caught = null
+try { await fail() } catch (e) { caught = e }
+ok(caught instanceof Boom)
+
+// Promise API
+const manual = new Promise((resolve, reject) => setTimeout(() => resolve("done"), 5))
+ok(manual instanceof Promise)
+equal(await manual.then((v) => `${v}!`), "done!")
+equal(await fail().catch((e) => e.message), "no")
+let cleaned = false
+equal(await Promise.resolve(3).finally(() => { cleaned = true }), 3)
+ok(cleaned)
+equal(await Promise.race([sleep(50, "slow"), sleep(1, "fast")]), "fast")
+equal(await Promise.any([fail(), sleep(5, "yes")]), "yes")
+const settled = await Promise.allSettled([1, fail()])
+deepEqual(settled.map((s) => s.status), ["fulfilled", "rejected"])
+
+// loops, and calls that run concurrently
+let sum = 0
+for (const n of [1, 2, 3]) { sum += await sleep(1, n) }
+equal(sum, 6)
+let started = Date.now()
+const many = Array.range(5000).map(async (i) => { await sleep(100); return i })
+equal((await Promise.all(many)).length, 5000)
+ok(Date.now() - started < 3000, "5000 sleeps should overlap")
+
+// deep recursion inside an async function, and a self-replacing function
+function depth(n) { return n == 0 ? 0 : 1 + depth(n - 1) }
+equal(await (async () => depth(2500))(), 2500)
+const holder = {}
+holder.run = async () => { holder.run = null; await sleep(1); return "alive" }
+equal(await holder.run(), "alive")
+
+// non-blocking server, client and child process
+const server = http.createServer(async (req) => {
+  if (req.path == "/boom") { await sleep(1); throw new Error("handler failed on purpose") }
+  await sleep(200)
+  return { status: 200, body: { path: req.path } }
+})
+const base = `http://127.0.0.1:${server.listen(0)}`
+started = Date.now()
+const replies = await Promise.all([http.get(`${base}/a`), http.get(`${base}/b`), http.get(`${base}/c`)])
+deepEqual(replies.map((r) => JSON.parse(r.body).path), ["/a", "/b", "/c"])
+ok(Date.now() - started < 500, "requests should be served concurrently")
+equal((await http.get(`${base}/boom`)).status, 500)
+server.close()
+try { await http.get("file:///etc/passwd") } catch (e) { equal(e.name, "IOError") }
+
+started = Date.now()
+const kids = await Promise.all([execFileAsync("sleep", ["0.3"]), execFileAsync("sleep", ["0.3"]),
+  execFileAsync("echo", ["hi"])])
+equal(kids[2].output, "hi\n")
+ok(Date.now() - started < 550)
+
+console.log("async tests passed")

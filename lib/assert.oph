@@ -1,0 +1,34 @@
+// assert: throws AssertionError on failure
+import { isDeepEqual, inspect } from "util"
+
+function failWith(message, fallback) {
+  throw new AssertionError(message ?? fallback)
+}
+
+export function ok(value, message = null) {
+  if (value != true) { failWith(message, `expected true, got ${inspect(value)}`) }
+}
+
+export function equal(actual, expected, message = null) {
+  if (actual != expected) { failWith(message, `expected ${inspect(expected)}, got ${inspect(actual)}`) }
+}
+
+export function notEqual(actual, expected, message = null) {
+  if (actual == expected) { failWith(message, `did not expect ${inspect(actual)}`) }
+}
+
+export function deepEqual(actual, expected, message = null) {
+  if (!isDeepEqual(actual, expected)) {
+    failWith(message, `expected ${inspect(expected)}, got ${inspect(actual)}`)
+  }
+}
+
+export function throws(fn, errorClass = Error, message = null) {
+  try {
+    fn()
+  } catch (e) {
+    if (e instanceof errorClass) { return e }
+    failWith(message, `threw the wrong error: ${e}`)
+  }
+  failWith(message, "expected the function to throw")
+}

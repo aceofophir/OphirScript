@@ -1,0 +1,124 @@
+import { equal, deepEqual, ok, throws } from "assert"
+
+// no coercion
+throws(() => "5" + 3, TypeError)
+throws(() => "5" - 3, TypeError)
+throws(() => true + true, TypeError)
+throws(() => [] + {}, TypeError)
+equal(0 == "0", false)
+equal(null == 0, false)
+equal(1 === 1, true)
+throws(() => { if (1) { } }, TypeError)
+throws(() => 0 || "default", TypeError)
+equal(0 ?? 5, 0)
+equal(null ?? 5, 5)
+
+// numbers
+throws(() => 1 / 0, RangeError)
+throws(() => Number.MAX_SAFE_INTEGER + 2, RangeError)
+equal(Number.parse("123abc"), null)
+equal(Number.parse(""), null)
+deepEqual(["1", "2", "3"].map(Number.parse), [1, 2, 3])
+equal(Number.parseRadix("zz", 36), 1295)
+equal((1.005).toFixed(2), "1.01")
+equal(Math.approx(0.1 + 0.2, 0.3), true)
+equal(typeof null, "null")
+equal(typeof [], "array")
+
+// arrays and strings
+const nums = [10, 1, 2]
+deepEqual(nums.sort(), [1, 2, 10])
+deepEqual(nums, [10, 1, 2])
+deepEqual(nums.sort((a, b) => b - a), [10, 2, 1])
+throws(() => [1, "a"].sort(), TypeError)
+throws(() => nums[3], RangeError)
+throws(() => nums[-1], RangeError)
+equal(nums.at(-1), 2)
+equal("héllo".length, 5)
+equal("héllo"[1], "é")
+equal(nums.reduce((a, b) => a + b, 0), 13)
+equal(`total: ${1 + 2}`, "total: 3")
+
+// scoping and closures
+const fns = []
+for (let i = 0; i < 3; i++) { fns.push(() => i) }
+deepEqual(fns.map((f) => f()), [0, 1, 2])
+equal(early(), "hoisted")
+function early() { return "hoisted" }
+function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2) }
+equal(fib(20), 6765)
+throws(() => { later(); const z = 1; function later() { return z } }, ReferenceError)
+throws(() => { function r() { return r() } r() }, RangeError)
+
+// destructuring and spread
+let [a, b, ...rest] = [1, 2, 3, 4]
+;[a, b] = [b, a]
+deepEqual([a, b, rest], [2, 1, [3, 4]])
+const { x, y = 9, ...others } = { x: 1, z: 3 }
+deepEqual([x, y, others], [1, 9, { z: 3 }])
+deepEqual({ ...{ a: 1 }, b: 2 }, { a: 1, b: 2 })
+throws(() => { function two(p, q) {} two(1) }, TypeError)
+
+// this is never lost
+const obj = { name: "Ophir", greet() { return this.name } }
+const greet = obj.greet
+equal(greet(), "Ophir")
+
+class Animal {
+  legs = 4
+  static count = 0
+  constructor(name) { this.name = name; Animal.count++ }
+  speak() { return `${this.name} makes a sound` }
+  static make(n) { return new this(n) }
+}
+class Dog extends Animal {
+  tricks = []
+  constructor(name) { super(name) }
+  speak() { return `${super.speak()}: woof` }
+}
+const d = new Dog("Rex")
+const speak = d.speak
+equal(speak(), "Rex makes a sound: woof")
+equal(d.legs, 4)
+ok(d instanceof Animal)
+equal(Animal.make("x").name, "x")
+equal(Animal.count, 2)
+throws(() => d.nmae, TypeError)
+equal(obj.missing, null)
+equal(obj.missing?.deeper.still, null)
+throws(() => obj.missing.deeper, TypeError)
+
+// errors, finally, switch
+class NotFound extends Error {
+  constructor(msg) { super(msg); this.name = "NotFound" }
+}
+const err = throws(() => { throw new NotFound("gone") }, NotFound)
+equal(err.message, "gone")
+let log = []
+function f() { try { return 1 } finally { log.push("done") } }
+equal(f(), 1)
+deepEqual(log, ["done"])
+function pick(v) {
+  switch (v) {
+    case 1:
+    case 2: return "low"
+    case 3, 4: log.push("mid")
+    default: return "other"
+  }
+  return "fell out"
+}
+equal(pick(2), "low")
+equal(pick(3), "fell out")
+equal(pick("1"), "other")
+
+// Map, Set, JSON, freeze
+const m = new Map([[1, "number"], ["1", "string"]])
+equal(m.get(1), "number")
+equal(m.size, 2)
+equal(new Set([1, 1, 2]).size, 2)
+throws(() => { const o = {}; o[1] = 2 }, TypeError)
+const frozen = Object.freeze([1])
+throws(() => frozen.push(2), TypeError)
+deepEqual(JSON.parse(JSON.stringify({ a: [1, null, "é"] })), { a: [1, null, "é"] })
+throws(() => { const c = {}; c.self = c; JSON.stringify(c) }, TypeError)
+console.log("language tests passed")

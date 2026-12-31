@@ -1,6 +1,6 @@
 <div align="center">
 
-<img width="887" height="444" alt="OphirScript Gradient Calligraphy Logo" src="https://github.com/user-attachments/assets/c4b9dba7-d7d1-418c-9b2e-5f37ce6d025c" />
+<img width="687" height="344" alt="OphirScript Gradient Calligraphy Logo" src="https://github.com/user-attachments/assets/c4b9dba7-d7d1-418c-9b2e-5f37ce6d025c" />
 
 **OphirScript**
 

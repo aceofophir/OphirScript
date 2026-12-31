@@ -4,7 +4,7 @@
 
 **OphirScript**
 
- [Guide](https://github.com/aceofophir/OphirScript/blob/main/DOCS.md) · [Example WebMicroFramework](https://github.com/aceofophir/Phoenix))
+ [Guide](https://github.com/aceofophir/OphirScript/blob/main/DOCS.md) · [Example](https://github.com/aceofophir/Phoenix)
 
 </div>
 

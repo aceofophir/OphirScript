@@ -61,9 +61,11 @@ type
     result*: cint
   Curl* = object
     init*: proc(): pointer {.cdecl.}
-    setopt*: proc(h: pointer, opt: cint): cint {.cdecl, varargs.}
+    # Nim can emit one C typedef for two proc types that differ only in `varargs`, which GCC 14+
+    # rejects. The option number is cuint here so these two cannot collide with (pointer, cint).
+    setopt*: proc(h: pointer, opt: cuint): cint {.cdecl, varargs.}
     perform*: proc(h: pointer): cint {.cdecl.}
-    getinfo*: proc(h: pointer, info: cint): cint {.cdecl, varargs.}
+    getinfo*: proc(h: pointer, info: cuint): cint {.cdecl, varargs.}
     cleanup*: proc(h: pointer) {.cdecl.}
     strerror*: proc(code: cint): cstring {.cdecl.}
     append*: proc(list: pointer, s: cstring): pointer {.cdecl.}
@@ -93,3 +95,95 @@ proc curl*(): Curl =
     curlApi.freeAll = sym[typeof(curlApi.freeAll)](h, "curl_slist_free_all")
     curlApi.init = sym[typeof(curlApi.init)](h, "curl_easy_init")
   curlApi
+
+# ---- libssl (TLS) ----
+type
+  Tls* = object
+    method_client*: proc(): pointer {.cdecl.}
+    ctxNew*: proc(m: pointer): pointer {.cdecl.}
+    ctxFree*: proc(c: pointer) {.cdecl.}
+    ctxCtrl*: proc(c: pointer, cmd: cint, larg: clong, parg: pointer): clong {.cdecl.}
+    ctxDefaultPaths*: proc(c: pointer): cint {.cdecl.}
+    ctxLoadVerify*: proc(c: pointer, file, dir: cstring): cint {.cdecl.}
+    ctxSetVerify*: proc(c: pointer, mode: cint, cb: pointer) {.cdecl.}
+    ctxUseCert*: proc(c: pointer, file: cstring): cint {.cdecl.}
+    ctxUseKey*: proc(c: pointer, file: cstring, kind: cint): cint {.cdecl.}
+    sslNew*: proc(c: pointer): pointer {.cdecl.}
+    sslFree*: proc(s: pointer) {.cdecl.}
+    setFd*: proc(s: pointer, fd: cint): cint {.cdecl.}
+    ctrl*: proc(s: pointer, cmd: cint, larg: clong, parg: pointer): clong {.cdecl.}
+    setHost*: proc(s: pointer, name: cstring): cint {.cdecl.}
+    param*: proc(s: pointer): pointer {.cdecl.}
+    setIp*: proc(p: pointer, ip: cstring): cint {.cdecl.}       ## libcrypto
+    connect*: proc(s: pointer): cint {.cdecl.}
+    read*: proc(s: pointer, buf: pointer, n: cint): cint {.cdecl.}
+    write*: proc(s: pointer, buf: pointer, n: cint): cint {.cdecl.}
+    getError*: proc(s: pointer, ret: cint): cint {.cdecl.}
+    verifyResult*: proc(s: pointer): clong {.cdecl.}
+    verifyText*: proc(code: clong): cstring {.cdecl.}           ## libcrypto
+    errGet*: proc(): culong {.cdecl.}                           ## libcrypto
+    errClear*: proc() {.cdecl.}                                 ## libcrypto
+    errText*: proc(e: culong, buf: cstring, n: csize_t) {.cdecl.}
+
+var tlsApi: Tls
+proc tls*(): Tls =
+  if tlsApi.method_client == nil:
+    let h = load(["libssl.so.3", "libssl.so", "libssl.3.dylib"])
+    let c = load(["libcrypto.so.3", "libcrypto.so", "libcrypto.3.dylib"])
+    tlsApi.ctxNew = sym[typeof(tlsApi.ctxNew)](h, "SSL_CTX_new")
+    tlsApi.ctxFree = sym[typeof(tlsApi.ctxFree)](h, "SSL_CTX_free")
+    tlsApi.ctxCtrl = sym[typeof(tlsApi.ctxCtrl)](h, "SSL_CTX_ctrl")
+    tlsApi.ctxDefaultPaths = sym[typeof(tlsApi.ctxDefaultPaths)](h, "SSL_CTX_set_default_verify_paths")
+    tlsApi.ctxLoadVerify = sym[typeof(tlsApi.ctxLoadVerify)](h, "SSL_CTX_load_verify_locations")
+    tlsApi.ctxSetVerify = sym[typeof(tlsApi.ctxSetVerify)](h, "SSL_CTX_set_verify")
+    tlsApi.ctxUseCert = sym[typeof(tlsApi.ctxUseCert)](h, "SSL_CTX_use_certificate_chain_file")
+    tlsApi.ctxUseKey = sym[typeof(tlsApi.ctxUseKey)](h, "SSL_CTX_use_PrivateKey_file")
+    tlsApi.sslNew = sym[typeof(tlsApi.sslNew)](h, "SSL_new")
+    tlsApi.sslFree = sym[typeof(tlsApi.sslFree)](h, "SSL_free")
+    tlsApi.setFd = sym[typeof(tlsApi.setFd)](h, "SSL_set_fd")
+    tlsApi.ctrl = sym[typeof(tlsApi.ctrl)](h, "SSL_ctrl")
+    tlsApi.setHost = sym[typeof(tlsApi.setHost)](h, "SSL_set1_host")
+    tlsApi.param = sym[typeof(tlsApi.param)](h, "SSL_get0_param")
+    tlsApi.setIp = sym[typeof(tlsApi.setIp)](c, "X509_VERIFY_PARAM_set1_ip_asc")
+    tlsApi.connect = sym[typeof(tlsApi.connect)](h, "SSL_connect")
+    tlsApi.read = sym[typeof(tlsApi.read)](h, "SSL_read")
+    tlsApi.write = sym[typeof(tlsApi.write)](h, "SSL_write")
+    tlsApi.getError = sym[typeof(tlsApi.getError)](h, "SSL_get_error")
+    tlsApi.verifyResult = sym[typeof(tlsApi.verifyResult)](h, "SSL_get_verify_result")
+    tlsApi.verifyText = sym[typeof(tlsApi.verifyText)](c, "X509_verify_cert_error_string")
+    tlsApi.errGet = sym[typeof(tlsApi.errGet)](c, "ERR_get_error")
+    tlsApi.errClear = sym[typeof(tlsApi.errClear)](c, "ERR_clear_error")
+    tlsApi.errText = sym[typeof(tlsApi.errText)](c, "ERR_error_string_n")
+    tlsApi.method_client = sym[typeof(tlsApi.method_client)](h, "TLS_client_method")
+  tlsApi
+
+# ---- libcrypto: key derivation and RSA ----
+type
+  Keys* = object
+    pbkdf2*: proc(pass: cstring, passLen: cint, salt: cstring, saltLen, iter: cint,
+                  digest: pointer, keyLen: cint, output: ptr uint8): cint {.cdecl.}
+    bioMem*: proc(buf: cstring, n: cint): pointer {.cdecl.}
+    bioFree*: proc(b: pointer): cint {.cdecl.}
+    readPubkey*: proc(b, x, cb, u: pointer): pointer {.cdecl.}
+    pkeyFree*: proc(k: pointer) {.cdecl.}
+    ctxNew*: proc(k, engine: pointer): pointer {.cdecl.}
+    ctxFree*: proc(c: pointer) {.cdecl.}
+    encryptInit*: proc(c: pointer): cint {.cdecl.}
+    setPadding*: proc(c: pointer, pad: cint): cint {.cdecl.}
+    encrypt*: proc(c: pointer, output: ptr uint8, outLen: ptr csize_t, data: cstring, n: csize_t): cint {.cdecl.}
+
+var keysApi: Keys
+proc keys*(): Keys =
+  if keysApi.pbkdf2 == nil:
+    let h = load(["libcrypto.so.3", "libcrypto.so", "libcrypto.3.dylib"])
+    keysApi.bioMem = sym[typeof(keysApi.bioMem)](h, "BIO_new_mem_buf")
+    keysApi.bioFree = sym[typeof(keysApi.bioFree)](h, "BIO_free")
+    keysApi.readPubkey = sym[typeof(keysApi.readPubkey)](h, "PEM_read_bio_PUBKEY")
+    keysApi.pkeyFree = sym[typeof(keysApi.pkeyFree)](h, "EVP_PKEY_free")
+    keysApi.ctxNew = sym[typeof(keysApi.ctxNew)](h, "EVP_PKEY_CTX_new")
+    keysApi.ctxFree = sym[typeof(keysApi.ctxFree)](h, "EVP_PKEY_CTX_free")
+    keysApi.encryptInit = sym[typeof(keysApi.encryptInit)](h, "EVP_PKEY_encrypt_init")
+    keysApi.setPadding = sym[typeof(keysApi.setPadding)](h, "EVP_PKEY_CTX_set_rsa_padding")
+    keysApi.encrypt = sym[typeof(keysApi.encrypt)](h, "EVP_PKEY_encrypt")
+    keysApi.pbkdf2 = sym[typeof(keysApi.pbkdf2)](h, "PKCS5_PBKDF2_HMAC")
+  keysApi

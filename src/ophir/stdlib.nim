@@ -1,138 +1,9 @@
 ## Node-style native modules and the event loop.
 import std/[tables, os, osproc, streams, strutils, times, monotimes, net, nativesockets,
             base64, uri, cpuinfo, posix]
-import value, builtins, ffi, async
-
-type
-  Server = ref object
-    sock: Socket
-    handler: Value
-    open: bool
+import value, builtins, ffi, async, netio, bytesmod, httpserver
 
 var scriptArgs*: seq[string]
-
-# ---- http server ---------------------------------------------------------------------
-const maxBody = 10 * 1024 * 1024
-
-proc reason(code: int): string =
-  case code
-  of 200: "OK"
-  of 201: "Created"
-  of 204: "No Content"
-  of 301: "Moved Permanently"
-  of 302: "Found"
-  of 400: "Bad Request"
-  of 401: "Unauthorized"
-  of 403: "Forbidden"
-  of 404: "Not Found"
-  of 405: "Method Not Allowed"
-  of 413: "Payload Too Large"
-  of 500: "Internal Server Error"
-  else: "Status"
-
-proc respond(client: Socket, status: int, headers: seq[(string, string)], body: string) =
-  var head = "HTTP/1.1 " & $status & " " & reason(status) & "\r\n"
-  var hasType = false
-  for (k, v) in headers:
-    if k.contains({'\r', '\n', ':'}) or v.contains({'\r', '\n'}):
-      typeErr("invalid characters in response header '" & k.escape & "'")
-    if k.toLowerAscii == "content-type": hasType = true
-    if k.toLowerAscii notin ["content-length", "connection"]: head.add k & ": " & v & "\r\n"
-  if not hasType: head.add "Content-Type: text/plain; charset=utf-8\r\n"
-  head.add "Content-Length: " & $body.len & "\r\nConnection: close\r\n\r\n"
-  client.send(head & body)
-
-proc sendError(client: Socket, err: Value) =
-  stderr.writeLine "Error in request handler: " & display(err)
-  try: respond(client, 500, @[], "Internal Server Error")
-  except OSError: discard
-
-proc sendResult(client: Socket, res: Value) =
-  var status = 200
-  var outHeaders: seq[(string, string)]
-  var outBody = ""
-  var failure: Value = nil
-  try:
-    case res.kind
-    of vkStr: outBody = res.str
-    of vkNull: status = 204
-    of vkObject:
-      if "status" in res.props: status = wantInt(res.props["status"], "status")
-      if "headers" in res.props:
-        if res.props["headers"].kind != vkObject: typeErr("response headers must be an object")
-        for k, v in res.props["headers"].props: outHeaders.add((k, display(v)))
-      if "body" in res.props:
-        let b = res.props["body"]
-        outBody = if b.kind == vkStr: b.str else: jsonStringify(b)
-        if b.kind != vkStr: outHeaders.add(("Content-Type", "application/json"))
-    else: typeErr("request handler must return a string, object or null")
-    respond(client, status, outHeaders, outBody)
-  except OphirError as e: failure = e.value
-  except OSError: discard
-  if failure != nil: sendError(client, failure)
-
-proc handleClient(server: Server, client: Socket) =
-  var deferred = false
-  try:
-    var line = client.recvLine(timeout = 5000, maxLength = 8192)
-    let parts = line.split(' ')
-    if parts.len != 3:
-      respond(client, 400, @[], "Bad Request")
-      return
-    let headers = newObj()
-    var count = 0
-    while true:
-      line = client.recvLine(timeout = 5000, maxLength = 8192)
-      if line == "\r\L" or line == "": break
-      inc count
-      if count > 100:
-        respond(client, 400, @[], "Too many headers")
-        return
-      let i = line.find(':')
-      if i > 0: headers.props[line[0 ..< i].toLowerAscii] = newStr(line[i + 1 .. ^1].strip)
-    var body = ""
-    if "content-length" in headers.props:
-      let n = try: parseInt(headers.props["content-length"].str) except ValueError: -1
-      if n < 0 or n > maxBody:
-        respond(client, 413, @[], "Payload Too Large")
-        return
-      if n > 0: body = client.recv(n, timeout = 5000)
-    let target = parts[1]
-    let q = target.find('?')
-    let query = newObj()
-    if q >= 0:
-      for (k, v) in decodeQuery(target[q + 1 .. ^1]): query.props[k] = newStr(v)
-    let req = newObj({"method": newStr(parts[0]), "url": newStr(target),
-      "path": newStr(if q >= 0: target[0 ..< q] else: target), "query": query,
-      "headers": headers, "body": newStr(body)})
-    var res: Value = nil
-    var failure: Value = nil
-    try: res = callFn(server.handler, req)
-    except OphirError as e: failure = e.value
-    if failure != nil: sendError(client, failure)
-    elif res.kind == vkPromise:
-      let p = res.prom
-      deferred = true        # other requests are served while this one waits
-      whenSettled(p, proc() =
-        if p.state == pRejected: sendError(client, p.result)
-        else: sendResult(client, p.result)
-        client.close())
-    else: sendResult(client, res)
-  except OSError, TimeoutError:
-    discard   # client went away or was too slow
-  finally:
-    if not deferred: client.close()
-
-proc serverSource(server: Server): Source =
-  Source(
-    active: proc(): bool = server.open,
-    step: proc(waitMs: int) =
-      if not server.open: return
-      var fds = @[server.sock.getFd]
-      if selectRead(fds, waitMs) > 0:
-        var client: Socket
-        server.sock.accept(client)
-        handleClient(server, client))
 
 # ---- helpers ----------------------------------------------------------------------------
 proc s0(a: seq[Value], i = 0, what = "argument"): string = wantStr(a.arg(i), what)
@@ -374,6 +245,42 @@ proc cryptoModule(): Value =
     var diff = 0
     for i in 0 ..< x.len: diff = diff or (ord(x[i]) xor ord(y[i]))
     newBool(diff == 0)
+  m.fn "pbkdf2", proc(a: seq[Value]): Value =
+    ## pbkdf2(password, salt, iterations, length, algorithm) -> raw bytes
+    let password = s0(a, 0, "password")
+    let salt = s0(a, 1, "salt")
+    let iterations = wantInt(a.arg(2), "iterations")
+    let length = wantInt(a.arg(3), "length")
+    if iterations < 1 or iterations > 10_000_000: rangeErr("iterations must be 1..10000000")
+    if length < 1 or length > 1024: rangeErr("length must be 1..1024")
+    let digest = kind(s0(a, 4, "algorithm"))
+    var r = newString(length)
+    if keys().pbkdf2(password.cstring, cint(password.len), salt.cstring, cint(salt.len),
+                     cint(iterations), digest, cint(length), cast[ptr uint8](addr r[0])) != 1:
+      fail("Error", "key derivation failed")
+    newStr(r)
+  m.fn "publicEncrypt", proc(a: seq[Value]): Value =
+    ## RSA-OAEP with a PEM public key -> raw bytes
+    let pem = s0(a, 0, "key")
+    let data = s0(a, 1, "data")
+    let api = keys()
+    let bio = api.bioMem(pem.cstring, cint(pem.len))
+    let key = api.readPubkey(bio, nil, nil, nil)
+    discard api.bioFree(bio)
+    if key == nil: fail("Error", "invalid public key")
+    defer: api.pkeyFree(key)
+    let ctx = api.ctxNew(key, nil)
+    if ctx == nil: fail("Error", "encryption failed")
+    defer: api.ctxFree(ctx)
+    var n: csize_t
+    if api.encryptInit(ctx) != 1 or api.setPadding(ctx, 4) != 1 or
+       api.encrypt(ctx, nil, addr n, data.cstring, csize_t(data.len)) != 1:
+      fail("Error", "encryption failed")
+    var r = newString(int(n))
+    if api.encrypt(ctx, cast[ptr uint8](addr r[0]), addr n, data.cstring, csize_t(data.len)) != 1:
+      fail("Error", "encryption failed")
+    r.setLen(int(n))
+    newStr(r)
   m.fn "base64Encode", proc(a: seq[Value]): Value = newStr(encode(s0(a)))
   m.fn "base64Decode", proc(a: seq[Value]): Value =
     try: newStr(decode(s0(a)))
@@ -602,18 +509,11 @@ proc httpModule(): Value =
       let port = wantInt(x.arg(0), "port")
       if port < 0 or port > 65535: rangeErr("port must be 0..65535")
       let host = if x.len > 1: wantStr(x[1], "host") else: "127.0.0.1"
-      io:
-        server.sock = newSocket()
-        server.sock.setSockOpt(OptReuseAddr, true)
-        server.sock.bindAddr(Port(port), host)
-        server.sock.listen()
-      server.open = true
-      sources.add serverSource(server)
-      newNum(int(server.sock.getLocalAddr()[1]))
+      var bound = 0
+      io: bound = server.listen(port, host)
+      newNum(bound)
     api.fn "close", proc(x: seq[Value]): Value =
-      if server.open:
-        server.open = false
-        server.sock.close()
+      server.close()
       Null
     api.frozen = true
     api
@@ -684,3 +584,5 @@ proc nativeModules*(): Table[string, proc(): Value {.closure.}] =
   reg("querystring", querystringModule)
   reg("http", httpModule)
   reg("util", utilModule)
+  reg("net", netModule)
+  reg("bytes", bytesModule)

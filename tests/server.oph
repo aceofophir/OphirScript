@@ -1,0 +1,96 @@
+import http from "http"
+import net from "net"
+import assert from "assert"
+
+// Server and clients share one process: that only works if nothing blocks.
+const big = "x".repeat(8 * 1024 * 1024)
+const server = http.createServer(async (req) => {
+  if (req.path == "/big") { return big }
+  if (req.path == "/slow") {
+    await sleep(300)
+    return "slow done"
+  }
+  return `${req.method} ${req.path} ${req.query.q ?? "-"} ${req.headers["x-test"] ?? "-"} ${req.body.length}`
+})
+const port = server.listen(0)
+const open = () => net.connect({ port, timeout: 2000 })
+
+// the whole response, or "" when the server just hangs up
+async function response(sock) {
+  let head = ""
+  try {
+    while (!head.endsWith("\r\n\r\n")) { head += await sock.read(1, 15_000) }
+  } catch (e) {
+    if (e.code != "ECONNRESET" || head != "") { throw e }
+    return ""
+  }
+  const length = Number.parse(head.split("Content-Length: ")[1].split("\r\n")[0])
+  return head + (length == 0 ? "" : await sock.read(length, 15_000))
+}
+async function send(raw) {
+  const sock = await open()
+  await sock.write(raw)
+  return await response(sock)
+}
+const get = "GET /hi?q=1 HTTP/1.1\r\nX-Test: yes\r\n\r\n"
+
+// clients that send nothing, or half a request, do not hold anyone else up
+const silent = await open()
+const halfHead = await open()
+await halfHead.write("GET / HT")
+const halfBody = await open()
+await halfBody.write("POST / HTTP/1.1\r\nContent-Length: 100\r\n\r\nabc")
+let started = Date.now()
+assert.ok((await send(get)).endsWith("GET /hi 1 yes 0"))
+assert.ok(Date.now() - started < 1000, "a waiting client stalled the server")
+
+// a request arriving in pieces, split in awkward places
+const pieces = await open()
+for (const part of ["POST /p HTTP/1.1\r", "\nContent-Len", "gth: 6\r\n\r", "\nabc", "def"]) {
+  await pieces.write(part)
+  await sleep(20)
+}
+assert.ok((await response(pieces)).endsWith("POST /p - - 6"))
+
+// bare newlines are still accepted
+assert.ok((await send("GET /lf HTTP/1.1\n\n")).endsWith("GET /lf - - 0"))
+
+// a client that reads a large response slowly does not hold anyone else up
+const reader = await open()
+await reader.write("GET /big HTTP/1.1\r\n\r\n")
+await sleep(100)
+started = Date.now()
+assert.ok((await send(get)).startsWith("HTTP/1.1 200"))
+assert.ok(Date.now() - started < 1000, "a slow reader stalled the server")
+const whole = await response(reader)
+assert.equal(whole.slice(whole.indexOf("\r\n\r\n") + 4).length, big.length)
+
+// a large upload arrives whole
+const upload = "y".repeat(5 * 1024 * 1024)
+const reply = await http.request({ url: `http://127.0.0.1:${port}/up`, method: "POST", body: upload })
+assert.ok(reply.body.endsWith(`${upload.length}`))
+
+// errors
+assert.ok((await send("nonsense\r\n\r\n")).startsWith("HTTP/1.1 400"))
+assert.ok((await send("POST / HTTP/1.1\r\nContent-Length: 99999999\r\n\r\n")).startsWith("HTTP/1.1 413"))
+assert.ok((await send("POST / HTTP/1.1\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab")).startsWith("HTTP/1.1 400"))
+assert.ok((await send(`GET / HTTP/1.1\r\nX-Long: ${"a".repeat(9000)}\r\n\r\n`)).startsWith("HTTP/1.1 400"))
+assert.ok((await send(`GET / HTTP/1.1\r\n${"X: 1\r\n".repeat(101)}\r\n`)).startsWith("HTTP/1.1 400"))
+assert.ok((await send("a".repeat(70_000))).startsWith("HTTP/1.1 400"))
+
+// the stalled clients are dropped after five quiet seconds
+assert.equal(await response(halfHead), "")
+assert.equal(await response(silent), "")
+assert.equal(await response(halfBody), "")
+
+// close() drops unfinished requests but still sends a reply that is under way
+const late = await open()
+await late.write("GET /slow HTTP/1.1\r\n\r\n")
+const unfinished = await open()
+await unfinished.write("GET /")
+await sleep(50)
+server.close()
+assert.equal(await response(unfinished), "")
+assert.ok((await response(late)).endsWith("slow done"))
+
+console.log("server tests passed")

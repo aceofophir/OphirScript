@@ -27,7 +27,7 @@ This document explains how the interpreter works and why it was built this way. 
 | `fcntl`, `read` | Non-blocking child process output |
 | `dlopen` (through Nim's `std/dynlib`) | Loading the three libraries above |
 
-The HTTP **server** does not use libcurl. It is written on Nim's `std/net` sockets and `select`. JSON parsing uses Nim's `std/json`, and base64 and URL handling use `std/base64` and `std/uri`.
+The HTTP **server** does not use libcurl. It is written on non-blocking POSIX sockets and `poll` (`httpserver.nim`). JSON parsing uses Nim's `std/json`, and base64 and URL handling use `std/base64` and `std/uri`.
 
 ### Why bindings are loaded at run time
 
@@ -194,7 +194,7 @@ A source is a pair of procedures, `active()` and `step(waitMs)`. There are three
 | Source | How it waits |
 |---|---|
 | HTTP client | `curl_multi_poll` |
-| HTTP server | `select` on the listening socket |
+| HTTP server | `poll` on the listening socket and every open connection |
 | Child process (`execFileAsync`) | non-blocking `read`, then checks whether the process ended |
 
 With more than one source active, each waits at most 5 ms, so the loop polls. This is simple but not efficient under load. A single `epoll` loop would be the next step.
@@ -215,7 +215,7 @@ A module runs once and its exports are **copied** into a frozen object. Circular
 | `Map.remove`, `Set.remove`, `shift` | Take time proportional to size |
 | Regex | The pattern is recompiled on every call |
 | Never-settled `await` | The suspended stack is not reclaimed until exit |
-| HTTP server | Reads requests one at a time. No TLS |
+| HTTP server | Handlers run one at a time. No TLS, keep-alive or chunked request bodies |
 | File I/O | Blocking |
 
 ## 8. Testing

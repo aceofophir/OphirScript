@@ -342,6 +342,33 @@ regex.replace("(\\w+)@(\\w+)", "me@host", "$2 at $1")   // "host at me"
 
 **Security:** `exec` goes through the shell. Never build its argument from untrusted input; use `execFile`.
 
+### net
+
+TCP and Unix-socket client with TLS (OpenSSL 3). Calls that wait return promises; failures
+reject with an `IOError` that has a `code`.
+
+```javascript
+import net from "net"
+const sock = await net.connect({ host: "127.0.0.1", port: 6379, timeout: 5000 })  // or { path }
+await sock.write("PING\r\n")
+console.log(await sock.read(7, 5000))     // exactly 7 bytes; second argument is a timeout in ms
+sock.close()
+```
+
+Also `tryRead(n)` (buffered bytes or `null`), `startTls({ verify, ca, cert, key, servername,
+timeout })` where `verify` is `"full"` (default), `"ca"` or `"none"`, `isEncrypted()`,
+`isClosed()` and `isAlive()` (for idle connections). Name lookup blocks.
+
+### bytes
+
+Strings hold raw bytes, but `.length` and `slice` count characters. For binary data use
+`length`, `at`, `slice`, `indexOf`, `fromArray`, `toHex`, `fromHex`, `xor`,
+`readInt(data, offset, width, signed, littleEndian)`, `packInt(value, width, littleEndian)`,
+`readFloat(data, offset, width)` and `packDouble(n)`.
+
+`crypto` also has `pbkdf2(password, salt, iterations, length, algorithm)` and
+`publicEncrypt(pemKey, data)` (RSA-OAEP); both return raw bytes.
+
 ### http
 
 **Client** (libcurl; `http` and `https` only, follows up to 10 redirects):
@@ -382,7 +409,9 @@ const server = http.createServer(async (req) => {
 })
 ```
 
-The server is meant for development and internal tools. It has no TLS or keep-alive and limits bodies to 10 MB. Reading a request and running synchronous code still happen **one at a time**, so a slow client can stall it. Don't expose it directly to the internet.
+The server is meant for development and internal tools. It has no TLS or keep-alive and limits bodies to 10 MB. Requests are read and responses written without blocking, so a slow or silent client only holds up itself. Your handler code still runs **one at a time**: a long synchronous call delays everyone. Put a reverse proxy with TLS in front before exposing it to the internet.
+
+Limits: a connection that sends nothing for 5 s while a request is arriving is dropped, as is one whose headers take more than 10 s or whose whole request takes more than 120 s. A client that stops reading its response for 30 s is dropped. Headers are limited to 100 lines of 8 KB (64 KB together), and at most 512 connections are kept; beyond that the oldest unfinished request is dropped.
 
 ## 11. Coming from JavaScript
 

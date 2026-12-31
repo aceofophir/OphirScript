@@ -1,0 +1,69 @@
+import net from "net"
+import bytes from "bytes"
+import crypto from "crypto"
+import assert from "assert"
+import fs from "fs"
+import path from "path"
+import os from "os"
+import child from "child_process"
+
+// bytes
+assert.equal(bytes.length("é"), 2)
+assert.equal(bytes.toHex(bytes.fromArray([0, 255, 16])), "00ff10")
+assert.equal(bytes.readInt(bytes.fromHex("fffe"), 0, 2, true, false), -2)
+assert.equal(bytes.readInt(bytes.fromHex("ffffffffffffffff"), 0, 8, false, true), "18446744073709551615")
+assert.equal(bytes.toHex(bytes.packInt("-2", 4, true)), "feffffff")
+assert.equal(bytes.readFloat(bytes.packDouble(2.5), 0, 8), 2.5)
+assert.throws(() => bytes.slice("ab", 1, 5), RangeError)
+assert.throws(() => bytes.fromArray([256]), RangeError)
+
+// RFC 7914 test vector
+assert.equal(bytes.toHex(crypto.pbkdf2("passwd", "salt", 1, 32, "sha256")),
+  "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc")
+
+// sockets, against Ophir's own HTTP server in a second process (it reads requests
+// one at a time, so a silent client would stall a server in this process)
+const portFile = path.join(os.tmpdir(), `ophir-net-${crypto.randomHex(6)}`)
+const server = child.execFileAsync("bin/ophir", ["-e", `
+  import http from "http"
+  import fs from "fs"
+  const s = http.createServer((req) => "hello")
+  fs.writeFile("${portFile}", String(s.listen(0)))
+  setTimeout(() => process.exit(0), 3000)
+`])
+while (!fs.exists(portFile) || fs.readFile(portFile) == "") { await sleep(10) }
+const port = Number.parse(fs.readFile(portFile))
+fs.unlink(portFile)
+const sock = await net.connect({ host: "127.0.0.1", port, timeout: 2000 })
+assert.equal(sock.tryRead(1), null)
+assert.equal(sock.isAlive(), true)
+await sock.write("GET / HTTP/1.1\r\n\r\n")
+assert.equal(await sock.read(8, 2000), "HTTP/1.1")
+assert.equal(sock.tryRead(4), " 200")
+
+async function code(promise) {
+  try {
+    await promise
+  } catch (e) {
+    return e.code
+  }
+  return "no error"
+}
+assert.equal(await code(sock.read(100000, 2000)), "ECONNRESET")
+assert.equal(await code(sock.write("x")), "ECLOSED")
+
+const idle = await net.connect({ port, timeout: 2000 })
+const pending = idle.read(1, 50)
+assert.equal(await code(idle.read(1)), "EBUSY")
+assert.equal(await code(pending), "ETIMEDOUT")
+assert.equal(idle.isClosed(), true)
+
+const other = await net.connect({ port })
+const waiting = other.read(1)
+other.close()
+assert.equal(await code(waiting), "ECLOSED")
+
+assert.equal((await server).status, 0)
+assert.equal(await code(net.connect({ port, timeout: 2000 })), "ECONNREFUSED")
+assert.equal(await code(net.connect({ host: "no.such.host.invalid", port: 80 })), "ENOTFOUND")
+console.log("net tests passed")

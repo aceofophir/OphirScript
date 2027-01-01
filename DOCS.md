@@ -342,6 +342,46 @@ regex.replace("(\\w+)@(\\w+)", "me@host", "$2 at $1")   // "host at me"
 
 **Security:** `exec` goes through the shell. Never build its argument from untrusted input; use `execFile`.
 
+### cluster
+
+Runs one script in several processes, so a server can use every CPU core. The first process is the **primary**; it forks **workers**, which run the same script from the top.
+
+```javascript
+import cluster from "cluster"
+import http from "http"
+
+if (cluster.isPrimary) {
+  let restarts = 0
+  cluster.on("exit", (worker, code, signal) => {
+    console.log(`worker ${worker.id} stopped: ${signal ?? code}`)
+    if (restarts < 10) {          // without a limit, a worker that cannot start loops forever
+      restarts++
+      setTimeout(() => cluster.fork(), 1000)
+    }
+  })
+  for (let i = 0; i < cluster.availableParallelism(); i++) { cluster.fork() }
+} else {
+  http.createServer((req) => `worker ${cluster.worker.id}`).listen(3000)
+}
+```
+
+| Member | Meaning |
+|---|---|
+| `isPrimary`, `isWorker` | Which kind of process this is |
+| `worker` | `{ id, pid }` in a worker, `null` in the primary |
+| `availableParallelism()` | Number of CPU cores |
+| `fork(env?)` | Start a worker, optionally with extra environment variables. Returns `{ id, pid, kill(signal?) }` |
+| `workers()` | The workers that are still running |
+| `on("exit", (worker, code, signal))` | A worker ended. Either `code` or `signal` is `null` |
+
+- **Shared port.** Workers listen with `SO_REUSEPORT`, and Linux shares new connections among them. Only workers of a cluster should listen; a server in the primary on the same port fails. Give a fixed port: `listen(0)` picks a different one in each worker. Because the port is shareable, starting the same cluster twice does not fail with "address in use".
+- **Nothing is shared.** Each worker has its own memory. Keep sessions, caches, counters, rate limits and locks in a database or another shared store.
+- **No messaging.** There is no `worker.send` or `process.on("message")`.
+- **Shutdown.** `SIGINT`, `SIGTERM` or `SIGHUP` to the primary stops the workers first. `process.exit()` and uncaught errors in the primary do the same. On Linux, workers also stop if the primary is killed outright. Requests in progress are cut off.
+- **Startup work** such as migrations or seeding belongs under `if (cluster.isPrimary)`, and should finish before the first `fork()`.
+
+With Phoenix, call `app.listen` in the worker branch; nothing else changes.
+
 ### net
 
 TCP and Unix-socket client with TLS (OpenSSL 3). Calls that wait return promises; failures
@@ -409,7 +449,7 @@ const server = http.createServer(async (req) => {
 })
 ```
 
-The server is meant for development and internal tools. It has no TLS or keep-alive and limits bodies to 10 MB. Requests are read and responses written without blocking, so a slow or silent client only holds up itself. Your handler code still runs **one at a time**: a long synchronous call delays everyone. Put a reverse proxy with TLS in front before exposing it to the internet.
+The server is meant for development and internal tools. It has no TLS or keep-alive and limits bodies to 10 MB. Requests are read and responses written without blocking, so a slow or silent client only holds up itself. Your handler code still runs **one at a time**: a long synchronous call delays everyone. To use more cores, run it with [cluster](#cluster). Put a reverse proxy with TLS in front before exposing it to the internet.
 
 Limits: a connection that sends nothing for 5 s while a request is arriving is dropped, as is one whose headers take more than 10 s or whose whole request takes more than 120 s. A client that stops reading its response for 30 s is dropped. Headers are limited to 100 lines of 8 KB (64 KB together), and at most 512 connections are kept; beyond that the oldest unfinished request is dropped.
 
@@ -433,6 +473,7 @@ Limits: a connection that sends nothing for 5 s while a request is arriving is d
 ## 12. Limitations
 
 - No async file I/O, `for await` or async generators.
+- One thread per process. Use `cluster` to run on several cores.
 - No generators, getters/setters, private fields or regex literals.
 - No package manager or third-party modules.
 - Tree-walking style interpreter with no JIT.

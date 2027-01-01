@@ -121,6 +121,7 @@ proc attempt(s: Sock, a: Address): cint =
   if s.fd >= 0: discard posix.close(s.fd)
   s.fd = cint(posix.socket(a.family, a.kind, a.protocol))
   if s.fd < 0: return errno
+  discard posix.fcntl(s.fd, posix.F_SETFD, posix.FD_CLOEXEC)   # not for child processes
   setNonBlocking(s.fd)
   if a.family != posix.AF_UNIX:
     var one: cint = 1

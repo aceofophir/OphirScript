@@ -1,7 +1,7 @@
 ## Node-style native modules and the event loop.
 import std/[tables, os, osproc, streams, strutils, times, monotimes, net, nativesockets,
             base64, uri, cpuinfo, posix]
-import value, builtins, ffi, async, netio, bytesmod, httpserver
+import value, builtins, ffi, async, netio, bytesmod, httpserver, cluster
 
 var scriptArgs*: seq[string]
 
@@ -586,3 +586,4 @@ proc nativeModules*(): Table[string, proc(): Value {.closure.}] =
   reg("util", utilModule)
   reg("net", netModule)
   reg("bytes", bytesModule)
+  reg("cluster", clusterModule)

@@ -1,0 +1,69 @@
+import cluster from "cluster"
+import child from "child_process"
+import http from "http"
+import assert from "assert"
+
+const PORT = 3917
+const url = `http://127.0.0.1:${PORT}`
+
+if (cluster.isWorker) {
+  if (process.env.ROLE == "quit") { process.exit(7) }
+  const server = http.createServer((req) => {
+    // nothing a worker starts should think it is a worker
+    const nested = child.exec("echo ${OPHIR_WORKER_ID:-none}").output.trim()
+    return `${cluster.worker.id} ${cluster.worker.pid} ${process.env.ROLE} ${nested}`
+  })
+  server.listen(PORT)
+} else {
+  assert.equal(cluster.worker, null)
+  assert.ok(cluster.availableParallelism() >= 1)
+  assert.throws(() => cluster.on("nope", () => null))
+  assert.throws(() => cluster.fork({ "A=B": 1 }))
+
+  const exits = []
+  cluster.on("exit", (worker, code, signal) => { exits.push({ id: worker.id, code, signal }) })
+  async function until(done) {
+    for (let i = 0; i < 200; i++) {
+      if (done()) { return }
+      await sleep(25)
+    }
+    throw new Error("timed out")
+  }
+  async function ask() {
+    for (let i = 0; i < 200; i++) {
+      try { return (await http.get(url)).body.split(" ") } catch (e) { await sleep(25) }
+    }
+    throw new Error("no worker is listening")
+  }
+
+  const a = cluster.fork({ ROLE: "web" })
+  const b = cluster.fork({ ROLE: "web" })
+  assert.equal(cluster.workers().length, 2)
+
+  // both workers end up serving the one port
+  const seen = new Set()
+  for (let i = 0; i < 300 && seen.size < 2; i++) {
+    const [id, pid, role, nested] = await ask()
+    assert.equal(role, "web")
+    assert.equal(nested, "none")
+    seen.add(id)
+    if (seen.size < 2) { await sleep(5) }
+  }
+  assert.equal(seen.size, 2)
+
+  // one dies, the other carries on
+  assert.ok(a.kill("SIGKILL"))
+  await until(() => exits.length == 1)
+  assert.deepEqual(exits[0], { id: a.id, code: null, signal: "SIGKILL" })
+  assert.equal(a.kill(), false)
+  assert.equal((await ask())[0], `${b.id}`)
+
+  const c = cluster.fork({ ROLE: "quit" })
+  await until(() => exits.length == 2)
+  assert.deepEqual(exits[1], { id: c.id, code: 7, signal: null })
+
+  b.kill()
+  await until(() => cluster.workers().length == 0)
+  assert.equal(exits[2].signal, "SIGTERM")
+  console.log("cluster tests passed")
+}

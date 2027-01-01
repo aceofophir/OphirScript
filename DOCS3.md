@@ -199,6 +199,10 @@ A source is a pair of procedures, `active()` and `step(waitMs)`. There are three
 
 With more than one source active, each waits at most 5 ms, so the loop polls. This is simple but not efficient under load. A single `epoll` loop would be the next step.
 
+### 5.5 Cluster
+
+`cluster.nim` starts each worker with `posix_spawn`, running the same binary with the same arguments. A bare `fork` would copy coroutine stacks, libcurl state and open connections into the child. A worker is told what it is through environment variables, which are removed before the script runs. Its sockets set `SO_REUSEPORT`. In the primary, the cluster is one more event loop source: it reaps its own children with `waitpid(WNOHANG)` and acts on stop signals. Workers use `prctl(PR_SET_PDEATHSIG)` so that none outlives the primary.
+
 ## 6. Modules
 
 Native modules are built by procedures in `stdlib.nim` the first time they are imported. `events` and `assert` are OphirScript files in `lib/`, embedded in the binary with `staticRead`. Local files are resolved relative to the importing file.
@@ -215,12 +219,13 @@ A module runs once and its exports are **copied** into a frozen object. Circular
 | `Map.remove`, `Set.remove`, `shift` | Take time proportional to size |
 | Regex | The pattern is recompiled on every call |
 | Never-settled `await` | The suspended stack is not reclaimed until exit |
-| HTTP server | Handlers run one at a time. No TLS, keep-alive or chunked request bodies |
+| Cores | One thread per process; `cluster` starts more processes, which share no memory and cannot message each other |
+| HTTP server | Handlers run one at a time in each process. No TLS, keep-alive or chunked request bodies |
 | File I/O | Blocking |
 
 ## 8. Testing
 
-`./test.sh` builds and runs three suites: `tests/language.oph`, `tests/stdlib.oph` and `tests/async.oph`. During development of 0.2.0 all three also ran under AddressSanitizer with no errors reported. ASan warns that it only partly supports stack switching, so this is not proof of memory safety. There has been no fuzzing or security review.
+`./test.sh` builds and runs the suites in `tests/`: `language`, `stdlib`, `async`, `net`, `server` and `cluster`. During development of 0.2.0 the first three also ran under AddressSanitizer with no errors reported. ASan warns that it only partly supports stack switching, so this is not proof of memory safety. There has been no fuzzing or security review.
 
 ## 9. Source map
 
@@ -234,6 +239,7 @@ A module runs once and its exports are **copied** into a frozen object. Circular
 | `src/ophir/builtins.nim` | 575 | Globals and methods |
 | `src/ophir/async.nim` | 255 | Promises, timers, event loop |
 | `src/ophir/coro.nim` | 85 | Stacks and switching |
+| `src/ophir/cluster.nim` | 200 | Worker processes |
 | `src/ophir/stdlib.nim` | 685 | Native modules |
 | `src/ophir/ffi.nim` | 95 | C library bindings |
 

@@ -4,7 +4,7 @@
 ## bytes arrive and responses are written as fast as each client takes them. A client that is
 ## slow, silent or half-way through a request only holds up itself.
 import std/[posix, monotimes, times, nativesockets, net, strutils, tables, uri]
-import value, builtins, async
+import value, builtins, async, cluster
 
 const
   maxBody = 10 * 1024 * 1024
@@ -333,6 +333,8 @@ proc step(server: Server, waitMs: int) =
 proc listen*(server: Server, port: int, host: string): int =
   server.sock = newSocket()
   server.sock.setSockOpt(OptReuseAddr, true)
+  # cluster workers all listen on the same port; the kernel shares connections between them
+  if workerId != 0: server.sock.setSockOpt(OptReusePort, true)
   server.sock.bindAddr(Port(port), host)
   server.sock.listen()
   setNonBlocking(cint(server.sock.getFd))

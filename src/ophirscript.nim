@@ -1,9 +1,9 @@
 ## OphirScript command line.
 import std/[os, strutils, tables]
-import ophir/[lexer, value, interp, stdlib, async, coro]
+import ophir/[lexer, value, interp, stdlib, async, coro, cluster]
 
 const
-  version = "0.3.0"
+  version = "0.4.0"
   eventsLib = staticRead("../lib/events.oph")
   assertLib = staticRead("../lib/assert.oph")
   usage = """OphirScript """ & version & """
@@ -107,7 +107,9 @@ proc main(): int =
       it.runFile(file)
       runLoop())
 
+initCluster()
 var status = 0
 onBigStack(proc() =
   status = main())
+stopWorkers()     # do not leave workers behind after process.exit() or an uncaught error
 quit status

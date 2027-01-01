@@ -3,7 +3,7 @@ import std/[os, strutils, tables]
 import ophir/[lexer, value, interp, stdlib, async, coro]
 
 const
-  version = "0.2.0"
+  version = "0.3.0"
   eventsLib = staticRead("../lib/events.oph")
   assertLib = staticRead("../lib/assert.oph")
   usage = """OphirScript """ & version & """
